@@ -7,7 +7,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-import httpx
+import httpx2  # Pydantic이 유지보수하는 httpx 포크 (OS 인증서 저장소 기반 검증, huggingface-hub와 공용)
 import numpy as np
 from PIL import Image
 
@@ -42,7 +42,7 @@ def similarity_to_match_percent(similarity: float) -> float:
 
 def _download_pil_image(url: str, timeout: float = 10.0) -> Image.Image | None:
     try:
-        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+        with httpx2.Client(follow_redirects=True, timeout=timeout) as client:
             resp = client.get(url)
             resp.raise_for_status()
             return Image.open(io.BytesIO(resp.content)).convert("RGB")

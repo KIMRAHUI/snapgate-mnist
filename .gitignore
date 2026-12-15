@@ -9,3 +9,6 @@ data/
 models/downloaded/
 submission/
 logs/
+
+# 작업 보조 산출물 (스크린샷 zip 등)
+Claude outputs/

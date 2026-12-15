@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import hmac
 import logging
+import time
+import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,6 +18,7 @@ from streamlit_drawable_canvas import st_canvas
 from curator_app.clip_reranker import ClipReranker
 from curator_app.config import SETTINGS as CURATOR_SETTINGS
 from curator_app.llm_parser import parse_chat_intent
+from curator_app.local_translator import LocalTranslator
 from curator_app.schemas import PhotoCandidate, RankedPhoto, SearchIntent
 from curator_app.unsplash_client import search_candidates as search_clip_candidates
 from mnist_app.challenge import evaluate_challenge, generate_target_digit
@@ -94,7 +98,18 @@ def get_cached_unsplash_photos(
     )
 
 
-@st.cache_resource(show_spinner="CLIP 멀티모달 모델을 준비하는 중입니다 (최초 1회)...")
+@st.cache_resource(show_spinner="한국어를 알아듣는 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)...")
+def get_cached_translator() -> LocalTranslator:
+    """LLM을 쓸 수 없을 때 사용할 로컬 한→영 번역 모델을 최초 1회 로드하고 캐싱합니다."""
+    return LocalTranslator(model_id=CURATOR_SETTINGS.translator_model_id)
+
+
+def _translate_with_cached_model(text: str) -> str:
+    """번역기를 실제로 필요할 때(LLM 실패 시)만 로드하도록 지연 호출합니다."""
+    return get_cached_translator().translate(text)
+
+
+@st.cache_resource(show_spinner="사진 고르기 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)...")
 def get_cached_clip_reranker() -> ClipReranker:
     """CLIP 이미지-텍스트 유사도 재정렬 모델을 최초 1회 로드하고 캐싱합니다."""
     return ClipReranker(model_id=CURATOR_SETTINGS.clip_model_id)
@@ -104,6 +119,56 @@ def get_cached_clip_reranker() -> ClipReranker:
 def get_cached_download_bytes(photo: UnsplashPhoto) -> bytes:
     """인증 통과 후 다운로드할 고화질 이미지 바이트를 캐싱합니다."""
     return download_photo_bytes(photo, access_key=SETTINGS.unsplash.access_key)
+
+
+# ---------------------------------------------------------------------------
+# 새로고침 대비 상태 유지: 보고 있던 탭 · 필터 · 검색어는 URL 주소(쿼리 파라미터)에,
+# AI 대화 기록은 서버 메모리에 대화 ID(sid)별로 보관해 새로고침 후에도 복원합니다.
+# ---------------------------------------------------------------------------
+_MAX_CHAT_SESSIONS = 200  # 서버 메모리에 보관할 최대 대화 수 (오래된 것부터 정리)
+_ADMIN_SESSION_SECONDS = 2 * 60 * 60  # 관리자 로그인 유지 시간 (새로고침해도 2시간 유지)
+
+
+@st.cache_resource
+def _chat_session_store() -> "OrderedDict[str, dict[str, Any]]":
+    """대화 ID별 대화 기록 저장소 (서버 프로세스가 살아 있는 동안 유지)."""
+    return OrderedDict()
+
+
+def _qp_get(key: str, default: str = "") -> str:
+    """URL 쿼리 파라미터 값을 읽습니다."""
+    value = st.query_params.get(key)
+    return str(value) if value is not None else default
+
+
+def _qp_set(key: str, value: str | None) -> None:
+    """URL 쿼리 파라미터를 바꿉니다 (값이 기본값/비어 있으면 주소에서 제거)."""
+    if value:
+        if st.query_params.get(key) != value:
+            st.query_params[key] = value
+    elif key in st.query_params:
+        del st.query_params[key]
+
+
+def _restore_index(options: list[str], key: str, default_index: int = 0) -> int:
+    """URL에 저장된 선택값을 위젯의 index로 바꿉니다 (없거나 잘못된 값이면 기본값)."""
+    saved = _qp_get(key)
+    return options.index(saved) if saved in options else default_index
+
+
+def _chat_entry() -> dict[str, Any]:
+    """현재 대화 ID에 해당하는 대화 기록 묶음을 돌려줍니다 (없으면 새로 만듦)."""
+    sid = _qp_get("sid")
+    if not sid:
+        sid = uuid.uuid4().hex[:12]
+        st.query_params["sid"] = sid
+    store = _chat_session_store()
+    if sid not in store:
+        store[sid] = {"messages": [], "last_intent": None, "admin_until": 0.0}
+        while len(store) > _MAX_CHAT_SESSIONS:
+            store.popitem(last=False)
+    store.move_to_end(sid)
+    return store[sid]
 
 
 def _init_session_state() -> None:
@@ -131,6 +196,16 @@ def _init_session_state() -> None:
         if key not in st.session_state:
             st.session_state[key] = value
 
+    # 새로고침 후 복원: 대화 기록은 서버 저장소의 같은 리스트를 공유하고, 검색어는 URL에서 읽음
+    if not st.session_state.get("_state_restored"):
+        entry = _chat_entry()
+        st.session_state["chat_messages"] = entry["messages"]
+        st.session_state["chat_last_intent"] = entry["last_intent"]
+        st.session_state["search_keyword"] = _qp_get("q")
+        # 관리자 인증은 URL이 아니라 서버 저장소에 만료 시각으로 보관 (비밀번호 · 토큰이 주소에 남지 않음)
+        st.session_state["is_admin"] = float(entry.get("admin_until", 0.0)) > time.time()
+        st.session_state["_state_restored"] = True
+
 
 def _issue_new_challenge() -> None:
     prev = st.session_state.get("challenge_target")
@@ -148,29 +223,47 @@ def _render_sidebar(storage: StorageRepository) -> SidebarFilters:
     with st.sidebar:
         st.header("사진 탐색 필터")
 
+        category_options = list(CATEGORY_MAP.keys())
         category_label = st.radio(
             "테마 카테고리",
-            options=list(CATEGORY_MAP.keys()),
-            index=0,
+            options=category_options,
+            index=_restore_index(category_options, "cat"),
         )
 
         st.divider()
+        orientation_options = list(ORIENTATION_MAP.keys())
         orientation_label = st.selectbox(
             "사진 비율 (방향)",
-            options=list(ORIENTATION_MAP.keys()),
-            index=0,
+            options=orientation_options,
+            index=_restore_index(orientation_options, "ori"),
         )
+        color_options = list(COLOR_MAP.keys())
         color_label = st.selectbox(
             "색상 톤",
-            options=list(COLOR_MAP.keys()),
-            index=0,
+            options=color_options,
+            index=_restore_index(color_options, "color"),
         )
+        order_options = list(ORDER_MAP.keys())
         order_label = st.radio(
             "정렬 기준",
-            options=list(ORDER_MAP.keys()),
+            options=order_options,
+            index=_restore_index(order_options, "order"),
             horizontal=True,
         )
-        per_page = st.slider("표시할 사진 수", min_value=6, max_value=18, value=9, step=3)
+        saved_count = _qp_get("n")
+        per_page = st.slider(
+            "표시할 사진 수",
+            min_value=6,
+            max_value=18,
+            value=int(saved_count) if saved_count in {"6", "9", "12", "15", "18"} else 9,
+            step=3,
+        )
+        # 선택값을 URL에 기록 (기본값이면 주소를 깔끔하게 비워 둠)
+        _qp_set("cat", category_label if category_label != category_options[0] else None)
+        _qp_set("ori", orientation_label if orientation_label != orientation_options[0] else None)
+        _qp_set("color", color_label if color_label != color_options[0] else None)
+        _qp_set("order", order_label if order_label != order_options[0] else None)
+        _qp_set("n", str(per_page) if per_page != 9 else None)
 
         st.divider()
 
@@ -220,6 +313,7 @@ def _render_sidebar(storage: StorageRepository) -> SidebarFilters:
             if st.session_state["is_admin"]:
                 if st.button("관리자 로그아웃", use_container_width=True):
                     st.session_state["is_admin"] = False
+                    _chat_entry()["admin_until"] = 0.0  # 새로고침해도 다시 관리자로 돌아가지 않도록 해제
                     st.session_state["admin_tap_count"] = 0
                     st.session_state["admin_auth_error"] = False
                     st.rerun()
@@ -240,6 +334,7 @@ def _render_sidebar(storage: StorageRepository) -> SidebarFilters:
                     if submitted:
                         if hmac.compare_digest(pw, SETTINGS.admin_password):
                             st.session_state["is_admin"] = True
+                            _chat_entry()["admin_until"] = time.time() + _ADMIN_SESSION_SECONDS
                             st.session_state["admin_auth_error"] = False
                             st.rerun()
                         else:
@@ -427,12 +522,13 @@ def _render_explore_tab(
         kw = st.text_input(
             "사진 검색",
             value=st.session_state["search_keyword"],
-            placeholder="원하는 사진을 검색해 보세요 (예: ocean, puppy, interior, sunset...)",
+            placeholder="찾고 싶은 사진을 영어로 검색해 보세요 (예: ocean, puppy, sunset)",
             label_visibility="collapsed",
         )
     with b_col:
         if st.button("검색", use_container_width=True):
             st.session_state["search_keyword"] = kw.strip()
+            _qp_set("q", kw.strip())
             st.rerun()
 
     active_query = st.session_state["search_keyword"] or filters.category_query
@@ -466,7 +562,7 @@ def _render_explore_tab(
         return
 
     if not photos:
-        st.info("조건에 맞는 사진이 없습니다. 검색어나 색상·비율 필터를 바꿔 보세요!")
+        st.info("맞는 사진을 찾지 못했어요. 다른 단어로 검색하거나 색상·비율 필터를 바꿔 보세요.")
         return
 
     # 핀터레스트형 3열 피드
@@ -648,6 +744,23 @@ def _candidate_to_unsplash_photo(cand: PhotoCandidate) -> UnsplashPhoto:
     )
 
 
+# 대화 결과 태그에 쓰는 쉬운 표현
+_FRIENDLY_ORIENTATION = {"landscape": "가로 사진", "portrait": "세로 사진", "squarish": "정사각 사진"}
+_FRIENDLY_COLOR = {
+    "black_and_white": "흑백",
+    "black": "어두운 톤",
+    "white": "밝은 톤",
+    "yellow": "노란 톤",
+    "orange": "따뜻한 톤",
+    "red": "붉은 톤",
+    "purple": "보라 톤",
+    "magenta": "분홍 톤",
+    "green": "초록 톤",
+    "teal": "청록 톤",
+    "blue": "파란 톤",
+}
+
+
 def _render_chat_curator_tab(
     filters: SidebarFilters,
     session: Any,
@@ -655,7 +768,7 @@ def _render_chat_curator_tab(
 ) -> None:
     """자연어 대화 + CLIP 유사도 재정렬 + 기존 MNIST 사람 확인 다운로드 모달 통합 탭."""
     st.markdown(
-        render_brand_header_html("AI 대화로 찾기 · CLIP 유사도 재정렬 + 손글씨 사람 확인"),
+        render_brand_header_html("말로 설명하면 어울리는 사진을 찾아드려요"),
         unsafe_allow_html=True,
     )
 
@@ -667,7 +780,6 @@ def _render_chat_curator_tab(
     )
 
     if not st.session_state["chat_messages"]:
-        st.caption("원하는 분위기·색감·비율을 자연어로 입력하거나 아래 예시를 눌러보세요:")
         s_cols = st.columns(2)
         for idx, text in enumerate(sample_prompts):
             with s_cols[idx % 2]:
@@ -682,13 +794,24 @@ def _render_chat_curator_tab(
             if msg["role"] == "assistant":
                 intent: SearchIntent | None = msg.get("intent")
                 if intent is not None:
-                    tags = [f"검색어: {intent.query}"]
+                    # 사용자에게는 쉬운 말로 '어떻게 찾았는지'만 보여줌
+                    tags = []
                     if intent.orientation:
-                        tags.append(f"비율: {intent.orientation}")
+                        tags.append(_FRIENDLY_ORIENTATION.get(intent.orientation, intent.orientation))
                     if intent.color:
-                        tags.append(f"색상: {intent.color}")
-                    tags.append("CLIP 정밀 재정렬")
-                    st.caption(" · ".join(tags))
+                        tags.append(_FRIENDLY_COLOR.get(intent.color, intent.color))
+                    tags.append(f"찾은 단어: {intent.query}")
+                    st.caption("이렇게 찾았어요 · " + " · ".join(tags))
+                    if not intent.used_llm:
+                        st.caption("지금은 AI 대화 기능이 잠시 쉬고 있어서 핵심 단어로 찾았어요. 결과가 아쉬우면 다르게 표현해 보세요.")
+                    if st.session_state.get("is_admin"):
+                        # 관리자에게만 기술 정보(검색 방식 · 모델 · 실패 원인)를 표시
+                        detail = f"[관리자] 검색 방식: {intent.query_source}"
+                        if intent.llm_model:
+                            detail += f" · 모델: {intent.llm_model}"
+                        if intent.fallback_reason:
+                            detail += f" · 원인: {intent.fallback_reason}"
+                        st.caption(detail)
 
                 ranked_list: list[RankedPhoto] = msg.get("photos") or []
                 if ranked_list:
@@ -702,7 +825,7 @@ def _render_chat_curator_tab(
                                     f"""
                                     <div class="pin-card-meta">
                                       <span><a href="{photo.photographer_url}" target="_blank">{photo.photographer}</a></span>
-                                      <span class="pin-card-dim">CLIP {item.match_percent:.1f}%</span>
+                                      <span class="pin-card-dim">어울림 {item.match_percent:.0f}%</span>
                                     </div>
                                     """,
                                     unsafe_allow_html=True,
@@ -732,31 +855,33 @@ def _render_chat_curator_tab(
             {"role": m["role"], "content": m["content"]}
             for m in st.session_state["chat_messages"]
         ]
-        with st.status("AI가 대화 의도를 분석하고 CLIP으로 사진을 고르는 중입니다...", expanded=True) as status:
-            st.write("1. 대화 의도 및 필터 추출 중...")
+        with st.status("사진을 찾고 있어요...", expanded=True) as status:
+            st.write("말씀하신 내용을 이해하고 있어요")
             intent = parse_chat_intent(
                 history=history_for_llm,
                 hf_token=CURATOR_SETTINGS.hf_token,
                 model_id=CURATOR_SETTINGS.hf_chat_model,
                 previous_intent=st.session_state["chat_last_intent"],
+                translator=_translate_with_cached_model,
             )
             st.session_state["chat_last_intent"] = intent
+            _chat_entry()["last_intent"] = intent  # 새로고침 후에도 대화 맥락 유지
 
-            st.write(f"2. Unsplash에서 '{intent.query}' 후보 사진 탐색 중...")
+            st.write("어울리는 사진을 모으고 있어요")
             candidates = search_clip_candidates(
                 intent=intent,
                 access_key=SETTINGS.unsplash.access_key,
                 per_page=12,
             )
 
-            st.write("3. CLIP 모델로 문장-이미지 유사도 정밀 재정렬 중...")
+            st.write("그중에서 가장 잘 어울리는 사진을 고르고 있어요")
             reranker = get_cached_clip_reranker()
             ranked = reranker.rerank(
                 prompt=intent.clip_prompt,
                 candidates=candidates,
                 top_k=6,
             )
-            status.update(label="추천 사진 준비 완료", state="complete", expanded=False)
+            status.update(label="이런 사진을 찾았어요", state="complete", expanded=False)
 
         st.session_state["chat_messages"].append(
             {
@@ -789,23 +914,34 @@ def main() -> None:
     if not SETTINGS.unsplash.is_configured:
         # 키 없이 단독 Docker 실행 시 손글씨 인식 및 저장소 화면을 바로 표시
         _render_lab_and_gallery_tab(filters, session, storage)
-    elif filters.admin_mode:
-        tab_chat, tab_explore, tab_admin = st.tabs(
-            ["AI 대화로 찾기", "사진 둘러보기", "관리자 · 손글씨 실험실 & 저장소"]
-        )
-        with tab_chat:
-            _render_chat_curator_tab(filters, session, storage)
-        with tab_explore:
-            _render_explore_tab(filters, session, storage)
-        with tab_admin:
-            _render_lab_and_gallery_tab(filters, session, storage)
-    else:
-        tab_chat, tab_explore = st.tabs(["AI 대화로 찾기", "사진 둘러보기"])
-        with tab_chat:
-            _render_chat_curator_tab(filters, session, storage)
-        with tab_explore:
-            _render_explore_tab(filters, session, storage)
+        return
 
+    # st.tabs는 새로고침하면 항상 첫 탭으로 돌아가므로, 선택한 화면을 URL(?tab=)에 기록하는 탭 바 사용
+    pages: dict[str, str] = {"chat": "AI 대화로 찾기", "explore": "사진 둘러보기"}
+    if filters.admin_mode:
+        pages["admin"] = "관리자 · 손글씨 실험실 & 저장소"
+    current = _qp_get("tab", "chat")
+    if current not in pages:
+        current = "chat"
+    selected_label = st.segmented_control(
+        "화면 선택",
+        options=list(pages.values()),
+        default=pages[current],
+        label_visibility="collapsed",
+        key=f"nav_tab_{'admin' if filters.admin_mode else 'user'}",
+    )
+    # 이미 선택된 탭을 다시 눌러 선택이 풀린 경우에는 보던 화면을 그대로 유지
+    if selected_label:
+        current = next(k for k, v in pages.items() if v == selected_label)
+    _qp_set("tab", current if current != "chat" else None)
+
+    # 선택한 화면만 그려서 다른 탭의 사진 API 호출도 줄임
+    if current == "explore":
+        _render_explore_tab(filters, session, storage)
+    elif current == "admin":
+        _render_lab_and_gallery_tab(filters, session, storage)
+    else:
+        _render_chat_curator_tab(filters, session, storage)
 
 if __name__ == "__main__":
     main()

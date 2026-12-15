@@ -71,7 +71,6 @@ httpcore2==2.18.1 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.28.1
     # via
-    #   mission17-advanced-kimrahui
     #   postgrest
     #   realtime
     #   storage3
@@ -79,7 +78,9 @@ httpx==0.28.1
     #   supabase-auth
     #   supabase-functions
 httpx2==2.18.1
-    # via huggingface-hub
+    # via
+    #   huggingface-hub
+    #   mission17-advanced-kimrahui
 httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
     # via httpx2
 huggingface-hub==2.7.0
@@ -211,6 +212,8 @@ rpds-py==2026.9.1
     #   referencing
 safetensors==0.8.0
     # via transformers
+sentencepiece==0.2.3
+    # via mission17-advanced-kimrahui
 setuptools==84.2.1
     # via torch
 shellingham==1.5.4

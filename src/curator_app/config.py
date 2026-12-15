@@ -18,6 +18,7 @@ class CuratorSettings:
     unsplash_access_key: str
     hf_chat_model: str = "Qwen/Qwen2.5-7B-Instruct"
     clip_model_id: str = "openai/clip-vit-base-patch32"
+    translator_model_id: str = "Helsinki-NLP/opus-mt-ko-en"
     candidate_pool_size: int = 12
     top_k_results: int = 6
 
@@ -39,6 +40,8 @@ def load_settings() -> CuratorSettings:
         or "Qwen/Qwen2.5-7B-Instruct",
         clip_model_id=os.getenv("CLIP_MODEL_ID", "openai/clip-vit-base-patch32").strip()
         or "openai/clip-vit-base-patch32",
+        translator_model_id=os.getenv("TRANSLATOR_MODEL_ID", "Helsinki-NLP/opus-mt-ko-en").strip()
+        or "Helsinki-NLP/opus-mt-ko-en",
     )
 
 

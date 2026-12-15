@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
+import httpx2  # Pydantic이 유지보수하는 httpx 포크 (OS 인증서 저장소 기반 검증, huggingface-hub와 공용)
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,7 @@ def fetch_unsplash_photos(
         }
         is_search = False
 
-    with httpx.Client(timeout=timeout_seconds) as client:
+    with httpx2.Client(timeout=timeout_seconds) as client:
         response = client.get(endpoint, headers=headers, params=params)
         response.raise_for_status()
         payload = response.json()
@@ -146,7 +146,7 @@ def download_photo_bytes(
     timeout_seconds: float = 30.0,
 ) -> bytes:
     """Unsplash 가이드라인에 따라 다운로드 이벤트를 기록하고 고화질 이미지 바이트를 내려받습니다."""
-    with httpx.Client(follow_redirects=True, timeout=timeout_seconds) as client:
+    with httpx2.Client(follow_redirects=True, timeout=timeout_seconds) as client:
         if photo.download_location and access_key.strip():
             try:
                 client.get(

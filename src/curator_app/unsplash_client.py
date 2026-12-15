@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import httpx
+import httpx2  # Pydantic이 유지보수하는 httpx 포크 (OS 인증서 저장소 기반 검증, huggingface-hub와 공용)
 
 from curator_app.schemas import PhotoCandidate, SearchIntent
 
@@ -57,7 +57,7 @@ def search_candidates(
         {"query": short_query, "orientation": None, "color": None},
     ]
 
-    with httpx.Client(timeout=timeout_seconds) as client:
+    with httpx2.Client(timeout=timeout_seconds) as client:
         for spec in attempts:
             params: dict[str, Any] = {
                 "query": spec["query"],
@@ -88,7 +88,7 @@ def download_photo_bytes(
     timeout_seconds: float = 30.0,
 ) -> bytes:
     """Trigger Unsplash download tracking and return high-resolution JPEG bytes."""
-    with httpx.Client(follow_redirects=True, timeout=timeout_seconds) as client:
+    with httpx2.Client(follow_redirects=True, timeout=timeout_seconds) as client:
         if photo.download_location and access_key.strip():
             try:
                 client.get(

@@ -120,12 +120,11 @@ CUSTOM_CSS = """
 """
 
 
-def render_brand_header_html(active_filter_text: str) -> str:
-    """Unsplash 스타일 미니멀 상단 헤더."""
+def render_brand_header_html(active_filter_text: str = "") -> str:
+    """Unsplash 스타일 미니멀 상단 헤더 (로고만 표시, 부가 설명 문구는 화면을 단순하게 하려고 제거)."""
     return f"""
     <div class="brand-bar">
       <p class="brand-title">SnapGate</p>
-      <p class="brand-tagline">무료 고화질 사진 라이브러리 · {active_filter_text}</p>
     </div>
     """
 

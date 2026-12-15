@@ -2,7 +2,7 @@
 from __future__ import annotations
 import logging
 from pathlib import Path
-import httpx
+import httpx2  # Pydantic이 유지보수하는 httpx 포크 (OS 인증서 저장소 기반 검증, huggingface-hub와 공용)
 import onnxruntime as ort
 from mnist_app.config import ModelSpec
 
@@ -28,7 +28,7 @@ def ensure_model_file(spec: ModelSpec, time_seconds:float = 60.0) -> Path:
     logger.info("ONNX 모델 다운로드 중: '%s' (%s)", spec.key, spec.download_url)
     try:
         """리다이렉트허용,제한시간내 모델-> 스트리밍으로받음"""
-        with httpx.Client(follow_redirects=True,timeout=time_seconds) as client:
+        with httpx2.Client(follow_redirects=True,timeout=time_seconds) as client:
             with client.stream("GET",spec.download_url) as response:
                 #HTTP 오류 응답 -> 예외로 처리해서 잘못된 모델 저장 방지
                 response.raise_for_status()
