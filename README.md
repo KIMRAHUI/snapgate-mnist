@@ -127,6 +127,9 @@ docker run --rm -p 8501:8501 --env-file .env kimrahui/snapgate-curator:latest
 ```
 실행 후 브라우저에서 `http://localhost:8501` 로 접속합니다. 첫 AI 대화 요청 시 CLIP · 번역 모델을 내려받느라 1 ~ 2분 걸릴 수 있습니다.
 
+> **보안상 API 키는 Docker 이미지에 넣지 않았습니다.** 이미지는 Docker Hub에 공개되어 누구나 내려받을 수 있고, 내려받은 사람은 이미지 안의 파일을 꺼내 볼 수 있기 때문입니다. 그래서 `.env`는 `.dockerignore` · `.gitignore`로 제외했고, 키 없이 실행하면 **단독 실행 모드**(손글씨 인식 + 사람 확인 + 저장 기록)로 열립니다.
+> 사진 검색 탭(`AI 대화로 찾기` · `사진 둘러보기`)까지 확인하려면 [Unsplash 개발자 페이지](https://unsplash.com/developers)에서 무료 Access Key를 발급받아 `.env.example`을 복사한 `.env`에 `UNSPLASH_ACCESS_KEY`를 넣고 위의 `--env-file .env` 명령으로 실행하세요. `HF_TOKEN`은 없어도 로컬 번역 · 용어집으로 대체 검색이 동작합니다.
+
 ### Streamlit Community Cloud 배포
 - **접속 주소**: [https://snapgate-mnist-aqumwyehw8tzrwpm5bmdtb.streamlit.app/](https://snapgate-mnist-aqumwyehw8tzrwpm5bmdtb.streamlit.app/)
 - **구성**: 진입 파일 `app.py`, Python 3.12, `requirements.txt` 고정 의존성, API 키는 앱 **Secrets**(`st.secrets`)로 주입
@@ -149,4 +152,5 @@ docker run --rm -p 8501:8501 --env-file .env kimrahui/snapgate-curator:latest
 - **HF 무료 크레딧**: Hugging Face 무료 추론 크레딧이 소진되면(HTTP 402) LLM 대신 로컬 번역 · 용어집으로 동작하므로, "아까 거에서 더 어둡게" 같은 대화 맥락 이해는 제한됩니다.
 - **한국 고유 콘텐츠 부족**: Unsplash는 해외 사진 서비스라 떡볶이 · 포장마차 같은 한국 고유 음식 · 장소 사진이 적습니다.
 - **`어울림 %`는 확률이 아님**: CLIP 코사인 유사도 0.15 ~ 0.35 구간을 50 ~ 99%로 변환한 표시용 점수입니다.
+- **키 비공개**: 보안상 API 키는 공개 이미지 · 저장소 · 제출 zip에 포함하지 않았습니다. 사진 검색 탭은 본인의 Unsplash 키를 넣어야 열리며, 키가 없으면 단독 실행 모드로 동작합니다.
 - **대화 기록 보관**: 새로고침 복원용 대화 기록은 서버 메모리에만 있어 서버 · 컨테이너 재시작 시 초기화됩니다.
