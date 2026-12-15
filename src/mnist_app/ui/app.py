@@ -11,6 +11,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 from streamlit_drawable_canvas import st_canvas
@@ -98,7 +99,26 @@ def get_cached_unsplash_photos(
     )
 
 
-@st.cache_resource(show_spinner="한국어를 알아듣는 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)...")
+def _render_prob_chart(prob_df: pd.DataFrame, height: int) -> None:
+    """0~9 확률 막대 차트를 그립니다. 가로축 숫자가 눕지 않고 똑바로 보이도록 글자 각도를 0도로 고정합니다."""
+    chart_df = prob_df.reset_index()
+    chart_df.columns = ["숫자", "확률"]
+    chart = (
+        alt.Chart(chart_df)
+        .mark_bar(color="#0068c9")
+        .encode(
+            x=alt.X("숫자:N", sort=[str(i) for i in range(10)], axis=alt.Axis(labelAngle=0, title=None)),
+            y=alt.Y("확률:Q", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(title=None)),
+            tooltip=["숫자", alt.Tooltip("확률:Q", format=".1%")],
+        )
+        .properties(height=height)
+    )
+    st.altair_chart(chart, use_container_width=True)
+
+
+# 기존: 로딩 문구가 말풍선(진행 상태 박스) 밖에 튀어나와 보여서, 호출하는 쪽에서 박스 안에 표시하도록 변경
+# @st.cache_resource(show_spinner="한국어를 알아듣는 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)...")
+@st.cache_resource(show_spinner=False)
 def get_cached_translator() -> LocalTranslator:
     """LLM을 쓸 수 없을 때 사용할 로컬 한→영 번역 모델을 최초 1회 로드하고 캐싱합니다."""
     return LocalTranslator(model_id=CURATOR_SETTINGS.translator_model_id)
@@ -106,10 +126,14 @@ def get_cached_translator() -> LocalTranslator:
 
 def _translate_with_cached_model(text: str) -> str:
     """번역기를 실제로 필요할 때(LLM 실패 시)만 로드하도록 지연 호출합니다."""
-    return get_cached_translator().translate(text)
+    # return get_cached_translator().translate(text)  # 기존: 로딩 문구가 박스 밖에 표시됨
+    with st.spinner("한국어를 알아듣는 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)..."):
+        translator = get_cached_translator()
+    return translator.translate(text)
 
 
-@st.cache_resource(show_spinner="사진 고르기 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)...")
+# @st.cache_resource(show_spinner="사진 고르기 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)...")
+@st.cache_resource(show_spinner=False)
 def get_cached_clip_reranker() -> ClipReranker:
     """CLIP 이미지-텍스트 유사도 재정렬 모델을 최초 1회 로드하고 캐싱합니다."""
     return ClipReranker(model_id=CURATOR_SETTINGS.clip_model_id)
@@ -442,7 +466,8 @@ def _open_download_verification_modal(
                 {"확률": list(prediction.probabilities)},
                 index=[str(i) for i in range(10)],
             )
-            st.bar_chart(prob_df, height=160)
+            # st.bar_chart(prob_df, height=160)  # 기존: 가로축 숫자가 누워서 표시됨
+            _render_prob_chart(prob_df, height=160)
         else:
             st.info("왼쪽 캔버스에 숫자를 그리면 0~9 확률 막대 차트가 나타납니다.")
 
@@ -665,7 +690,8 @@ def _render_lab_and_gallery_tab(
                 {"확률": list(prediction.probabilities)},
                 index=[str(i) for i in range(10)],
             )
-            st.bar_chart(prob_df, height=210)
+            # st.bar_chart(prob_df, height=210)  # 기존: 가로축 숫자가 누워서 표시됨
+            _render_prob_chart(prob_df, height=210)
 
             if st.button("내 손글씨 기록에 저장", type="primary", use_container_width=True):
                 storage.save(
@@ -682,6 +708,10 @@ def _render_lab_and_gallery_tab(
     _render_gallery(storage)
 
 
+_GALLERY_PAGE_SIZE = 8  # 저장된 손글씨 & 인증 기록: 한 페이지에 보여줄 개수
+_GALLERY_FETCH_LIMIT = 200  # 페이지 나누기를 위해 한 번에 불러올 최대 기록 수
+
+
 def _render_gallery(storage: StorageRepository) -> None:
     h_col, f_col = st.columns([3, 1])
     with h_col:
@@ -691,9 +721,16 @@ def _render_gallery(storage: StorageRepository) -> None:
             "기록 필터",
             options=["전체 보기", "자유 그리기", "통과", "실패"],
             label_visibility="collapsed",
+            key="gallery_filter",
         )
 
-    records = storage.list_records(limit=24)
+    # 필터를 바꾸면 첫 페이지부터 다시 보여줌
+    if st.session_state.get("gallery_filter_prev") != mode_filter:
+        st.session_state["gallery_filter_prev"] = mode_filter
+        st.session_state["gallery_page"] = 1
+
+    # records = storage.list_records(limit=24)  # 기존: 최근 24개만 한 화면에 표시
+    records = storage.list_records(limit=_GALLERY_FETCH_LIMIT)
     if mode_filter == "자유 그리기":
         records = [r for r in records if r.mode == "free"]
     elif mode_filter == "통과":
@@ -705,10 +742,39 @@ def _render_gallery(storage: StorageRepository) -> None:
         st.info("아직 저장된 기록이 없습니다. 사진을 다운로드하거나 자유 그리기를 저장해 보세요!")
         return
 
+    # cols = st.columns(4)
+    # for idx, rec in enumerate(records):
+    #     with cols[idx % 4]:
+    #         _render_gallery_card(rec, storage)
+
+    # 한 페이지에 8개씩(4열 x 2줄) 보여주는 페이지 나누기
+    total_pages = max(1, -(-len(records) // _GALLERY_PAGE_SIZE))
+    page = min(max(int(st.session_state.get("gallery_page", 1)), 1), total_pages)  # 삭제 등으로 줄어든 경우 보정
+    st.session_state["gallery_page"] = page
+    start = (page - 1) * _GALLERY_PAGE_SIZE
+    page_records = records[start : start + _GALLERY_PAGE_SIZE]
+
     cols = st.columns(4)
-    for idx, rec in enumerate(records):
+    for idx, rec in enumerate(page_records):
         with cols[idx % 4]:
             _render_gallery_card(rec, storage)
+
+    if total_pages > 1:
+        prev_col, info_col, next_col = st.columns([1, 2, 1])
+        with prev_col:
+            if st.button("◀ 이전", key="gallery_prev", disabled=page <= 1, use_container_width=True):
+                st.session_state["gallery_page"] = page - 1
+                st.rerun()
+        with info_col:
+            st.markdown(
+                f"<div style='text-align:center; padding-top:0.4rem;'>{page} / {total_pages} 페이지 "
+                f"<span style='color:#888;'>(총 {len(records)}개)</span></div>",
+                unsafe_allow_html=True,
+            )
+        with next_col:
+            if st.button("다음 ▶", key="gallery_next", disabled=page >= total_pages, use_container_width=True):
+                st.session_state["gallery_page"] = page + 1
+                st.rerun()
 
 
 def _render_gallery_card(rec: GalleryRecord, storage: StorageRepository) -> None:
@@ -875,7 +941,9 @@ def _render_chat_curator_tab(
             )
 
             st.write("그중에서 가장 잘 어울리는 사진을 고르고 있어요")
-            reranker = get_cached_clip_reranker()
+            # reranker = get_cached_clip_reranker()  # 기존: 로딩 문구가 박스 밖에 표시됨
+            with st.spinner("사진 고르기 도우미를 준비하고 있어요 (처음 한 번만 조금 걸려요)..."):
+                reranker = get_cached_clip_reranker()
             ranked = reranker.rerank(
                 prompt=intent.clip_prompt,
                 candidates=candidates,
