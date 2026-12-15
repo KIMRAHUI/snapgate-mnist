@@ -124,7 +124,7 @@ docker run --rm -p 8501:8501 kimrahui/snapgate-curator:latest
 # Unsplash / Supabase / HF 키 연동 실행
 docker run --rm -p 8501:8501 --env-file .env kimrahui/snapgate-curator:latest
 ```
-실행 후 브라우저에서 `http://localhost:8501` 로 접속합니다. 첫 AI 대화 요청 시 CLIP · 번역 모델을 내려받느라 1~2분 걸릴 수 있습니다.
+실행 후 브라우저에서 `http://localhost:8501` 로 접속합니다. 첫 AI 대화 요청 시 CLIP · 번역 모델을 내려받느라 1 ~ 2분 걸릴 수 있습니다.
 
 ### 환경변수 (`.env`)
 | 변수 | 설명 |
