@@ -867,9 +867,10 @@ def _render_chat_curator_tab(
                     if intent.color:
                         tags.append(_FRIENDLY_COLOR.get(intent.color, intent.color))
                     tags.append(f"찾은 단어: {intent.query}")
-                    st.caption("이렇게 찾았어요 · " + " · ".join(tags))
-                    if not intent.used_llm:
-                        st.caption("지금은 AI 대화 기능이 잠시 쉬고 있어서 핵심 단어로 찾았어요. 결과가 아쉬우면 다르게 표현해 보세요.")
+                    # 화면이 복잡해 보여서 일반 사용자에게는 표시하지 않음 (관리자 상세 정보는 아래에 그대로 유지)
+                    # st.caption("이렇게 찾았어요 · " + " · ".join(tags))
+                    # if not intent.used_llm:
+                    #     st.caption("지금은 AI 대화 기능이 잠시 쉬고 있어서 핵심 단어로 찾았어요. 결과가 아쉬우면 다르게 표현해 보세요.")
                     if st.session_state.get("is_admin"):
                         # 관리자에게만 기술 정보(검색 방식 · 모델 · 실패 원인)를 표시
                         detail = f"[관리자] 검색 방식: {intent.query_source}"
